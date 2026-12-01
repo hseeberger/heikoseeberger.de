@@ -2,7 +2,6 @@
 title = "Where your stack lives can move a benchmark by 50%"
 date = 2026-12-01
 path = "2026-12-01-stack-position"
-draft = true
 description = "A benchmark of tellus got 55% slower, and the timers we had added were not the cause: an unaligned 16-byte copy crossing a page boundary was. How we found it, and how we compare benchmarks since."
 
 [taxonomies]

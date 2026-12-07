@@ -2,7 +2,6 @@
 title = "Opt-in at the type level"
 date = 2026-12-08
 path = "2026-12-08-opt-in-at-the-type-level"
-draft = true
 description = "Timers made every tellus actor slower, including the ones which never start a timer. How an associated type on the Actor trait lets those actors run a loop without any timer code, and what that costs."
 
 [taxonomies]
@@ -18,9 +17,9 @@ In this post we take a look at that cost, at how an associated type on the `Acto
 
 ## Timers for every actor
 
-The first version of timers, contributed by [cosmir17](https://github.com/cosmir17), gave each actor context a `start_timer` method and each run loop the code to wait for a timer. Even an actor without timers had to check for one on each message, and on x86_64 that check failed our performance gate, the [stack sweep](https://heikoseeberger.de/2026-12-01-stack-position/) from my last post.
+The first version of timers, contributed by [cosmir17](https://github.com/cosmir17), gave each actor context a `start_timer` method and each run loop the code to wait for a timer. Even an actor without timers had to check for one on each message, and that check failed our performance gate, the [stack sweep](https://heikoseeberger.de/2026-12-01-stack-position/) from my last post, on both architectures.
 
-Of course, giving up was not an option! We built four different designs of the run loop, all trying to make the check for a due timer cheaper, and swept all of them. But each one failed on x86_64, with its slowest benchmark between 3.8% and 17.4% behind the version without timers.
+Of course, giving up was not an option! We built four different designs of the run loop, all trying to make the check for a due timer cheaper, and swept all of them. But each one failed on x86_64, with its slowest failing benchmark between 3.8% and 17.4% behind the version without timers.
 
 If you are curious, the [timer cost investigation](https://github.com/tellus-rs/tellus/blob/main/docs/investigations/timer-cost/README.md) has the details, including the rejected variants as patches.
 
@@ -28,7 +27,7 @@ Most actors never need a timer. In the [getting started tutorial](https://tellus
 
 ## An associated type for the timer mode
 
-Let's look at that device actor, from step 8 of the tutorial, which forgets its reading once `STALE_AFTER` has passed without a new one. It opts in to timers with a single line, `type Timers = Timed`:
+Let's look at that device actor, from [step 8](https://tellus.rs/docs/tutorials/getting-started/stale-readings/) of the tutorial, which forgets its reading once `STALE_AFTER` has passed without a new one. It opts in to timers by declaring `type Timers = Timed`:
 
 ```rust
 impl Actor for Device {
@@ -42,7 +41,7 @@ impl Actor for Device {
 }
 ```
 
-In `receive`, each new reading restarts the timer, and the `Expire` message clears the reading:
+In `receive`, each new reading restarts the timer, and the `Expire` message clears the reading. Notice that the context type names `Self::Timers`, which an actor without timers can leave out, since the context is untimed by default:
 
 ```rust
 fn receive(
@@ -53,6 +52,8 @@ fn receive(
 ) -> Result<Control<Self::State>, Self::Error> {
     // ...
     match message {
+        // ...
+
         DeviceMessage::Record(degrees) => {
             context.start_timer("stale", DeviceMessage::Expire, STALE_AFTER);
             Ok(Control::Continue(Some(degrees)))
@@ -86,7 +87,7 @@ As a consequence, if we call `start_timer` in an untimed actor like the device m
 
 ## Choosing the loop before spawning
 
-How does that one line get the device a different run loop? Catching a misplaced `start_timer` at compile time is nice, but it does not make anything faster. For that, we let the mode also pick the run loop, through a sealed trait which `TimerMode` extends. That trait is hidden in a private module, and its methods need a token which only tellus can create, so nobody outside tellus can add a third mode or call these methods.
+How does that declaration get the device a different run loop? Catching a misplaced `start_timer` at compile time is nice, but it does not make anything faster. For that, we let the mode also pick the run loop, through a sealed trait which `TimerMode` extends. That trait is hidden in a private module, and its methods need a token which only tellus can create, so nobody outside tellus can add a third mode or call these methods.
 
 Each mode names the timer table its context holds and the function which spawns its actors:
 
@@ -114,7 +115,9 @@ Shortly after, cosmir17 also contributed stashing, which shipped in tellus 0.6. 
 
 Like timers it needs a check in the run loop, and like timers that check failed our sweep: `persist/no_snapshots` got 5.1% slower on Neoverse-N2, for actors which never stash anything.
 
-This time we went straight for the opt-in: a second associated type `Stash` with the modes `Unstashed` and `Stashed`, which keeps actors without a stash on the loop they had before. Since the two modes are independent, tellus now has four loops, one for each combination, and `spawn` picks one of them in two static steps.
+This time we tried just one cheaper variant, which failed as well, before going for the opt-in: a second associated type `Stash` with the modes `Unstashed` and `Stashed`, which keeps actors without a stash on the loop they had before.
+
+Since the two modes are independent, tellus now has four loops for an actor, one for each combination, and four more for an event-sourced actor. When spawning, it picks one of them in two static steps.
 
 ## What it costs
 
@@ -126,6 +129,6 @@ In exchange, an actor pays for a feature only when it declares it, and the compi
 
 In the next post we will look at the mailbox itself. We replaced the channel underneath it with a channel of our own, and the messaging benchmarks got 6 to 58% faster.
 
-Until then, take a look at [timers.rs](https://github.com/tellus-rs/tellus/blob/main/tellus/src/timers.rs) for the modes and at [step 8 of the getting started tutorial](https://tellus.rs/docs/tutorials/getting-started/) for a timed actor in action.
+Until then, take a look at [timers.rs](https://github.com/tellus-rs/tellus/blob/main/tellus/src/timers.rs) for the modes and at [step 8 of the getting started tutorial](https://tellus.rs/docs/tutorials/getting-started/stale-readings/) for a timed actor in action.
 
 *My thoughts, my writing, **reviewed** by AI because English is not my native language and to keep me from talking nonsense.*

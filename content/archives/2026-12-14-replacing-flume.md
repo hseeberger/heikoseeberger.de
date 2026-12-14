@@ -2,7 +2,6 @@
 title = "Replacing flume made our actor mailboxes faster"
 date = 2026-12-14
 path = "2026-12-14-replacing-flume"
-draft = true
 description = "Every message sent to a tellus actor passes through its mailbox, and every mailbox was a flume channel, built for many receivers. How a small channel for exactly one receiver made our messaging benchmarks faster, and which two surprises came with it."
 
 [taxonomies]

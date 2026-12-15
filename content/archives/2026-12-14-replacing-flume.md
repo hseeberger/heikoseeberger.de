@@ -27,7 +27,7 @@ Hence I opened [issue #528](https://github.com/tellus-rs/tellus/issues/528) to f
 
 ## One lock, one batch
 
-In the end our channel is pretty small. Senders and the receiver share a `Shared`, which holds a mutex around the `State`, the queue plus the receiver's waker, and a few atomics, e.g. whether the channel is closed:
+In the end our channel is pretty small. Senders and the receiver share a `Shared`, which holds a mutex around the `State`, the queue plus the receiver's waker, and a few atomics, e.g. whether the channel is closed and how many items are left in the receiver's batch:
 
 ```rust
 struct Shared<T> {
@@ -110,15 +110,15 @@ Our channel closes and drains in one step under its lock, with `close_and_drain`
 
 Swapping buffers has a downside. We noticed it while the change was under review, but a fix needed its own measurements, so we merged the channel and followed up with [an issue](https://github.com/tellus-rs/tellus/issues/530).
 
-Of course a `VecDeque` keeps its capacity when it is emptied, but we had not thought through what that means for a mailbox. We sent an actor a million `u64` messages. It processed every one, went idle, and still held 25 MB in its two empty buffers, for as long as it lived.
+Of course a `VecDeque` keeps its capacity when it is emptied, but we had not thought through what that means for a mailbox. We sent an actor a million `u64` messages. It processed every one, went idle, and still held 25 MB of empty buffer space, for as long as it lived. Flume had the same problem, but with our two buffers it could get twice as bad.
 
-With [#574](https://github.com/tellus-rs/tellus/pull/574) we free a buffer whose capacity exceeds 1,024 items once the receiver parks. Buffers of up to 1,024 items are kept and reused, larger ones are freed, and the next large burst pays for growing them again.
+With [#574](https://github.com/tellus-rs/tellus/pull/574) we free a buffer whose capacity exceeds 1,024 items once the receiver parks. Buffers of up to 1,024 items are kept and reused, larger ones are freed, and the next large burst pays for growing them again. So an idle actor now keeps at most two buffers of 1,024 items, where flume kept room for its largest backlog for as long as the actor lived.
 
-On paper that is a few instructions in `poll_recv`, which should not matter. In practice the stack sweep said that `flood/unbounded` and `ping_pong/pairs/1` got slower on Neoverse-N2 in each of 8 jobs, by 3.3% in the median.
+On paper this cap is a few instructions in `poll_recv`, which should not matter. In practice the stack sweep said that `flood/unbounded` and `ping_pong/pairs/1` got slower on Neoverse-N2 in each of 8 jobs, by 3.3% in the median.
 
-[cosmir17](https://github.com/cosmir17) found out why, and it fits the story of the stack post nicely. Rust splits a crate into several codegen units, which LLVM optimizes separately, and the cap changed whether `poll_recv` ended up in the same unit as `VecDeque::pop_front`. Built with a single codegen unit, the cap cost both benchmarks next to nothing.
+[cosmir17](https://github.com/cosmir17) found out why, and it fits the story of the stack post nicely. Rust splits a crate into several codegen units, which LLVM optimizes separately, and the cap changed whether `poll_recv` ended up in the same unit as `VecDeque::pop_front`. That changed the machine code of the path each message takes through `poll_recv`. Built with a single codegen unit, the cap cost both benchmarks next to nothing.
 
-We accepted the 3.3% and kept the cap, since 25 MB per idle actor is a real problem and a codegen unit boundary is not.
+We accepted the 3.3% and kept the cap, since 25 MB kept after a single burst is a real problem and a codegen unit boundary is not.
 
 ## Flume is gone
 
